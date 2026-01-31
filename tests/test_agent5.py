@@ -1,52 +1,32 @@
+import asyncio
 from agents.agent5_bug_classification import BugClassificationAgent
+from utils.hf_llm_client import HuggingFaceLLMClient
 
 
-def main():
-    # -------------------------------
-    # Sample output from Agent 4
-    # -------------------------------
+async def main():
     agent4_output = {
-        "code_id": 16,
-        "bug_line": 1,
-        "buggy_line_code": "rdi.smartVec().vecEditMode(TA::VECD);",
-        "violated_rule": "When copyLabel(false) is used, vecEditMode must be TA::VTT",
-        "violation_type": "Constraint Violation",
-        "evidence": {
-            "matched_pattern": "vecEditMode(TA::VECD)",
-            "rule_source": "SmartRDI documentation (MCP)"
+        "code_id": 42,
+        "bug_detected": True,
+        "bug_details": {
+            "line_number": 15,
+            "violation_type": "function_signature_mismatch",
+            "technical_detail": (
+                "Function 'RDI_begin' called with 1 argument; "
+                "Manual specifies 0 arguments (void)."
+            ),
+            "raw_code_snippet": "RDI_begin(10);"
         }
     }
 
-    # -------------------------------
-    # Context and MCP knowledge
-    # (normally passed from Agent 1)
-    # -------------------------------
-    context = "mode for editing vectors at runtime"
+    llm_client = HuggingFaceLLMClient()
+    agent5 = BugClassificationAgent(llm_client=llm_client)
 
-    mcp_knowledge = [
-        {
-            "text": "When rdi.smartVec().label().copyLabel() is used, only the VTT mode can be used to edit vectors.",
-            "score": 0.69
-        },
-        {
-            "text": "vecEditMode(TA::VTT) must be used for runtime vector editing when labels are reused.",
-            "score": 0.68
-        }
-    ]
+    result = await agent5.run(agent4_output)
 
-    # -------------------------------
-    # Run Agent 5
-    # -------------------------------
-    agent5 = BugClassificationAgent()
-    result = agent5.run(agent4_output, context, mcp_knowledge)
-
-    # -------------------------------
-    # Print result
-    # -------------------------------
     print("Agent 5 Output:")
-    for key, value in result.items():
-        print(f"{key}: {value}")
+    for k, v in result.items():
+        print(f"{k}: {v}")
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
