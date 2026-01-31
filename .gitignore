@@ -1,0 +1,26 @@
+# ---- Python virtual environment ----
+.env/
+venv/
+ENV/
+
+# ---- Python cache ----
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ---- IDE / Editor ----
+.vscode/
+.idea/
+*.swp
+
+# ---- OS files ----
+.DS_Store
+Thumbs.db
+
+# ---- Logs & outputs ----
+*.log
+outputs/*.csv
+
+# ---- Jupyter ----
+.ipynb_checkpoints/
