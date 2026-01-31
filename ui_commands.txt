@@ -1,0 +1,5 @@
+Backend
+python -m uvicorn ui.app:app --reload
+
+FRONTEND
+npm run dev
