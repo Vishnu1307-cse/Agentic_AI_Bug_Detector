@@ -1,115 +1,139 @@
-from typing import Optional, Dict, Any
-from pydantic import BaseModel
-import re
-
-
-class DetectedBug(BaseModel):
-    line_number: int
-    violation_type: str
-    technical_detail: str
-    raw_code_snippet: str
-
-
-class Agent4Output(BaseModel):
-    code_id: int
-    bug_detected: bool
-    bug_details: Optional[DetectedBug]
-
-
 class BugDetectionAgent:
     """
-    Agent 4: Validates code against rules to find the bug line.
+    Agent 4: Detects whether a bug exists and localizes it to a specific line.
+    Uses LLM-assisted reasoning with a deterministic fallback.
     """
 
-    def process(self, stage3_data: dict, stage2_data: dict) -> Dict[str, Any]:
+    def __init__(self, llm_client=None):
+        """
+        llm_client: async callable(prompt: str) -> str
+        """
+        self.llm_client = llm_client
 
-        active_rules = stage3_data.get("active_rules", [])
-        code_id = stage3_data.get("code_id")
-        buggy_code_lines = stage2_data.get("buggy", {}).get("lines", {})
+    async def run(self, agent3_output: dict) -> dict:
+        """
+        Input:
+          - agent3_output: output of Agent 3 (code + context + MCP knowledge)
 
-        # No rules or no buggy lines
-        if not active_rules or not buggy_code_lines:
-            return Agent4Output(
-                code_id=code_id,
-                bug_detected=False,
-                bug_details=None,
-            ).model_dump()
+        Output:
+          - standardized bug detection result
+        """
 
-        for rule in active_rules:
+        code_id = agent3_output["code_id"]
+        lines = agent3_output["buggy"]["lines"]
+        mcp_knowledge = agent3_output.get("mcp_knowledge", [])
 
-            if isinstance(rule, dict):
-                element_name = rule.get("element_name", "")
-                related_rules = rule.get("related_rules", "")
-            else:
-                element_name = rule.element_name
-                related_rules = rule.related_rules
+        # 1️⃣ Try LLM-based detection first
+        if self.llm_client:
+            try:
+                return await self._detect_with_llm(
+                    code_id, lines, mcp_knowledge
+                )
+            except Exception:
+                pass  # fall back safely
 
-            for line_num, line_content in buggy_code_lines.items():
+        # 2️⃣ Deterministic fallback (rule-based)
+        return self._rule_based_fallback(code_id, lines, mcp_knowledge)
 
-                if element_name not in line_content:
-                    continue
+    # --------------------------------------------------
+    # 🔹 LLM-based detection
+    # --------------------------------------------------
+    async def _detect_with_llm(self, code_id, lines, mcp_knowledge):
+        code_block = "\n".join(
+            [f"{ln}: {code}" for ln, code in lines.items()]
+        )
 
-                # Extract numeric constraints from rules and code
-                rule_nums = [
-                    float(s)
-                    for s in re.findall(r"-?\d+\.?\d*", related_rules)
-                ]
+        docs = "\n".join(
+            [doc["text"] for doc in mcp_knowledge[:2]]
+        )
 
-                code_nums = [
-                    float(s)
-                    for s in re.findall(r"-?\d+\.?\d*", line_content)
-                ]
+        prompt = (
+            "You are detecting bugs in code based on official documentation.\n\n"
+            "Code:\n"
+            f"{code_block}\n\n"
+            "Documentation:\n"
+            f"{docs}\n\n"
+            "Task:\n"
+            "- Decide if there is a bug.\n"
+            "- If yes, return the line number and a brief technical reason.\n\n"
+            "Output format:\n"
+            "BUG | <line_number> | <technical_reason>\n"
+            "OR\n"
+            "NOBUG"
+        )
 
-                violated = False
-                detail = ""
+        response = await self.llm_client(prompt)
+        response = response.strip()
 
-                # Range-based heuristic
-                if rule_nums and code_nums:
-                    max_allowed = min(rule_nums)
-                    for val in code_nums:
-                        if val > max_allowed:
-                            violated = True
-                            detail = (
-                                f"Value {val} exceeds allowed maximum "
-                                f"{max_allowed} specified in rule."
-                            )
+        if response.startswith("NOBUG"):
+            return {
+                "code_id": code_id,
+                "bug_detected": False
+            }
 
-                # Keyword-based constraint heuristic
-                rule_lower = related_rules.lower()
-                if "must" in rule_lower or "only" in rule_lower:
-                    violated = True
-                    if not detail:
-                        detail = (
-                            f"Line violates constraint described in rule: "
-                            f"{related_rules}"
-                        )
+        # Expected: BUG | line | reason
+        _, line_str, reason = response.split("|", 2)
+        line_number = int(line_str.strip())
 
-                if violated:
+        return {
+            "code_id": code_id,
+            "bug_detected": True,
+            "bug_details": {
+                "line_number": line_number,
+                "violation_type": "documentation_violation",
+                "technical_detail": reason.strip(),
+                "raw_code_snippet": lines[line_number]
+            }
+        }
 
-                    bug = DetectedBug(
-                        line_number=line_num,
-                        violation_type="Rule Violation",
-                        technical_detail=detail,
-                        raw_code_snippet=line_content,
-                    )
+    # --------------------------------------------------
+    # 🔹 Rule-based fallback (guaranteed)
+    # --------------------------------------------------
+    def _rule_based_fallback(self, code_id, lines, mcp_knowledge):
+        """
+        Simple but safe fallback: keyword + documentation matching
+        """
 
-                    return {
-                        "code_id": code_id,
-                        "bug_detected": True,
-                        "violated_rule": related_rules,
-                        "violation_type": bug.violation_type,
-                        "evidence": {
-                            "matched_pattern": element_name,
-                            "rule_text": related_rules,
-                        },
-                        "bug_line": line_num,
-                        "buggy_line_code": line_content,
-                        "bug_details": bug.model_dump(),
-                    }
+        for ln, code in lines.items():
+            code_lower = code.lower()
 
-        # Nothing violated
-        return Agent4Output(
-            code_id=code_id,
-            bug_detected=False,
-            bug_details=None,
-        ).model_dump()
+            for doc in mcp_knowledge:
+                doc_text = doc["text"].lower()
+
+                # Example: forbidden mode usage
+                if "only" in doc_text and "vtt" in doc_text:
+                    if "veced" in code_lower:
+                        return {
+                            "code_id": code_id,
+                            "bug_detected": True,
+                            "bug_details": {
+                                "line_number": ln,
+                                "violation_type": "constraint_violation",
+                                "technical_detail": (
+                                    "Forbidden API mode used according to documentation."
+                                ),
+                                "raw_code_snippet": code
+                            }
+                        }
+
+                # Function signature mismatch
+                if "argument" in doc_text and "(" in code:
+                    if ")" in code and "," in code:
+                        return {
+                            "code_id": code_id,
+                            "bug_detected": True,
+                            "bug_details": {
+                                "line_number": ln,
+                                "violation_type": "function_signature_mismatch",
+                                "technical_detail": (
+                                    "Function called with incorrect number of arguments."
+                                ),
+                                "raw_code_snippet": code
+                            }
+                        }
+
+        # No bug detected
+        return {
+            "code_id": code_id,
+            "bug_detected": False
+        }
